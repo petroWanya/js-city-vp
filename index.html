@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>JS City VP · Pixel Isometric City Block</title>
+    <link href="https://fonts.googleapis.com/css2?family=VT323&family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            min-height: 100vh; background: #1a1a2e; display: flex;
+            flex-direction: column; justify-content: center; align-items: center;
+            font-family: 'VT323', monospace; padding: 20px; overflow: hidden;
+        }
+        canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+        .brand {
+            position: fixed; bottom: 12px; left: 12px;
+            font-family: 'VT323', monospace; font-size: 14px;
+            background: rgba(0,0,0,0.6); padding: 6px 12px;
+            color: #ccc; z-index: 100; pointer-events: none;
+        }
+        .credits {
+            position: fixed; bottom: 12px; right: 12px;
+            font-family: 'VT323', monospace; font-size: 14px;
+            background: rgba(0,0,0,0.6); padding: 6px 12px;
+            color: #ccc; z-index: 100; pointer-events: none;
+        }
+        .title {
+            position: fixed; top: 15px; left: 50%; transform: translateX(-50%);
+            font-family: 'Press Start 2P', monospace; font-size: 12px;
+            color: #ffe066; background: rgba(0,0,0,0.7); padding: 8px 16px;
+            z-index: 100; letter-spacing: 2px; pointer-events: none; white-space: nowrap;
+        }
+        .footer {
+            position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+            font-family: 'VT323', monospace; font-size: 11px; color: #ccc;
+            background: rgba(0,0,0,0.6); padding: 6px 12px; z-index: 100;
+            pointer-events: none; text-align: center; line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="city"></canvas>
+    <div class="title">█ JS City VP █</div>
+    <div class="brand"> © 2026 Vanya Petrov</div>
+    <div class="footer">
+        <div>HTML/JS · CC BY · No cookies · No data collection · Free fonts (Google Fonts) · Download and modify for your project</div>
+        <div>Use at your own risk · Random window patterns are not controlled by the author</div>
+    </div>
+    <div class="credits">pixel isometric · day/night cycle · pure JS</div>
+
+    <script>
+    /*
+     * ============================================================================
+     *  JS City VP — Pixel Isometric City Block
+     *  Pure JavaScript + HTML5 Canvas — no external libraries
+     * ============================================================================
+     *
+     *  Author:  Vanya Petrov (c) 2026
+     *  License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+     *           https://creativecommons.org/licenses/by/4.0/
+     *
+     *  You are free to:
+     *    - Share — copy and redistribute the material in any medium or format
+     *    - Adapt — remix, transform, and build upon the material for any purpose,
+     *      even commercially.
+     *
+     *  Under the following terms:
+     *    - Attribution — You must give appropriate credit, provide a link to the
+     *      license, and indicate if changes were made. You may do so in any
+     *      reasonable manner, but not in any way that suggests the licensor
+     *      endorses you or your use.
+     *
+     *  Disclaimer:
+     *    This software is provided "as is", without warranty of any kind, express
+     *    or implied. In no event shall the author be liable for any claim, damages
+     *    or other liability arising from the use of this software.
+     *
+     *    Random window lighting patterns are generated procedurally and are not
+     *    controlled or predictable by the author.
+     *
+     *  Assets:
+     *    Fonts: "Press Start 2P" and "VT323" — free and open-source,
+     *           served via Google Fonts (https://fonts.google.com/).
+     *
+     *  You can download this page (File > Save Page As...) and modify it
+     *  for your own project.
+     *
+     * ============================================================================
+     */
+
+    (function() {
+        // --------------------------------------------------------------
+        //  Canvas setup
+        // --------------------------------------------------------------
+        const canvas = document.getElementById('city');
+        const ctx = canvas.getContext('2d');
+        
+        const W = 800, H = 450;
+        canvas.width = W; canvas.height = H;
+        
+        // ------------------------------------------------------------------
+        //  Isometric projection helper
+        //  Converts world-space coordinates (x, y, z) to screen coordinates
+        //  using standard isometric angles (30° rotation around X and Z axes)
+        // ------------------------------------------------------------------
+        function iso(x, y, z) {
+            const sx = (x - y) * Math.cos(Math.PI/6);
+            const sy = (x + y) * Math.sin(Math.PI/6) - z;
+            return { x: Math.round(sx + W/2), y: Math.round(sy + H/2 + 15) };
+        }
+        
+        // --------------------------------------------------------------
+        //  Global state
+        // --------------------------------------------------------------
+        let time = 0;                    // frame counter, drives all animations
+        let dayCycle = 0.5;             // 0.0 = deep night, 0.5 = noon, 1.0 = deep night
+        const windowStates = {};        // tracks on/off state for every window
+        
+        // --------------------------------------------------------------
+        //  Color constants for city zoning
+        //  These define the distinct ground materials that separate
+        //  roads, sidewalks, grass strips, and the building zone.
+        // --------------------------------------------------------------
+        const CONCRETE_COLOR = '#c8c0b8'; // color of the unified concrete pad under all buildings
+        const GRASS_WIDTH = 10;           // width of the grass strip between sidewalk and concrete pad
+        const GRASS_COLOR = '#4a6741';    // color of the grass strips along sidewalks
+        
+        // ------------------------------------------------------------------
+        //  Window brightness calculator
+        //  Each window has its own timer and "night owl" factor.
+        //  Returns opacity value for the window at given grid position.
+        // ------------------------------------------------------------------
+        function getWindowBrightness(bx, by, col, row) {
+            const key = `${bx},${by},${col},${row}`;
+            if (!windowStates[key]) {
+                windowStates[key] = {
+                    nightOwl: Math.random(),             // tendency to stay on late
+                    timer: Math.floor(Math.random()*60*60), // countdown to next toggle
+                    on: false,                           // current state
+                    duskSet: false                       // whether initial dusk state is set
+                };
+            }
+            const ws = windowStates[key];
+            const sin = Math.sin(time * 0.0008);         // drives day/night cycle
+            
+            // Daytime: all windows off
+            if (sin > 0.25) { ws.on = false; ws.duskSet = false; return 0.12; }
+            
+            // Dusk: quickly set ~50% windows on, then slow random toggling
+            if (sin > 0.0) {
+                if (!ws.duskSet) {
+                    ws.on = Math.random() < 0.5;
+                    ws.duskSet = true;
+                    ws.timer = (30 + Math.random() * 60) * 60;
+                }
+                ws.timer--;
+                if (ws.timer <= 0) {
+                    ws.on = Math.random() < 0.5;
+                    ws.timer = (30 + Math.random() * 60) * 60;
+                }
+                return ws.on ? 0.85 : 0.06;
+            }
+            
+            ws.duskSet = false;
+            
+            // Night: ~50% on, slow changes
+            if (sin > -0.8) {
+                ws.timer--;
+                if (ws.timer <= 0) {
+                    ws.on = Math.random() < 0.5;
+                    ws.timer = (90 + Math.random() * 200) * 60;
+                }
+                return ws.on ? 0.85 : 0.06;
+            }
+            
+            // Deep night: fewer windows remain on
+            ws.timer--;
+            if (ws.timer <= 0) {
+                ws.on = Math.random() < 0.25;
+                ws.timer = (100 + Math.random() * 200) * 60;
+            }
+            return ws.on ? 0.80 : 0.04;
+        }
+        
+        // ------------------------------------------------------------------
+        //  Color utility functions
+        // ------------------------------------------------------------------
+        
+        // Parse hex color string to {r, g, b} object
+        function hexToRgb(h) {
+            return {
+                r: parseInt(h.slice(1,3), 16),
+                g: parseInt(h.slice(3,5), 16),
+                b: parseInt(h.slice(5,7), 16)
+            };
+        }
+        
+        // Build CSS color string from components
+        function rgbStr(r, g, b, a) {
+            return a !== undefined ? `rgba(${r},${g},${b},${a})` : `rgb(${r},${g},${b})`;
+        }
+        
+        // Linear interpolation between two hex colors
+        function lerpColor(c1, c2, t) {
+            const a = hexToRgb(c1), b = hexToRgb(c2);
+            return rgbStr(
+                Math.floor(a.r + (b.r - a.r) * t),
+                Math.floor(a.g + (b.g - a.g) * t),
+                Math.floor(a.b + (b.b - a.b) * t)
+            );
+        }
+        
+        // Darken a hex color by a factor (0..1)
+        function darken(hex, f) {
+            const c = hexToRgb(hex);
+            return rgbStr(Math.floor(c.r*f), Math.floor(c.g*f), Math.floor(c.b*f));
+        }
+        
+        // Lighten a hex color by a factor (>1)
+        function lighten(hex, f) {
+            const c = hexToRgb(hex);
+            return rgbStr(Math.min(255, Math.floor(c.r*f)), Math.min(255, Math.floor(c.g*f)), Math.min(255, Math.floor(c.b*f)));
+        }
+        
+        // ------------------------------------------------------------------
+        //  Low-level drawing helpers
+        // ------------------------------------------------------------------
+        
+        // Fill a polygon defined by an array of screen-space points
+        function fillFace(pts, color) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x, pts[0].y);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+            ctx.closePath();
+            ctx.fill();
+        }
+        
+        // ------------------------------------------------------------------
+        //  Building drawing
+        //  Draws a 3D box with three visible faces:
+        //    - right wall (illuminated from side)
+        //    - front wall (facing viewer)
+        //    - roof (top face)
+        // ------------------------------------------------------------------
+        function drawBuilding(bx, by, bw, bd, bh, fc, sc, rc) {
+            const rw = [iso(bx+bw, by, 0),      iso(bx+bw, by+bd, 0),
+                        iso(bx+bw, by+bd, bh),   iso(bx+bw, by, bh)];
+            const fw = [iso(bx, by+bd, 0),       iso(bx+bw, by+bd, 0),
+                        iso(bx+bw, by+bd, bh),   iso(bx, by+bd, bh)];
+            const rf = [iso(bx, by, bh),         iso(bx+bw, by, bh),
+                        iso(bx+bw, by+bd, bh),   iso(bx, by+bd, bh)];
+            
+            fillFace(rw, sc);  // side wall
+            fillFace(fw, fc);  // front wall
+            fillFace(rf, rc);  // roof
+        }
+        
+        // ------------------------------------------------------------------
+        //  Window rendering
+        //  Draws a grid of lit/dim windows on both the front and side walls
+        //  of a building. Each window queries getWindowBrightness() for its
+        //  current opacity based on time of day and its own random timer.
+        // ------------------------------------------------------------------
+        function drawWindows(bx, by, bw, bd, bh, cols, rows) {
+            const mx = 2, my = 2, gx = 2, gy = 2;  // margins and gaps
+            const ww = (bw - 2*mx - (cols-1)*gx) / cols;
+            const wh = (bh - 2*my - (rows-1)*gy) / rows;
+            
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const wx = bx + mx + c*(ww + gx);
+                    const wz = bh - my - r*(wh + gy) - wh;
+                    
+                    // Front wall windows
+                    const wf = [iso(wx, by+bd, wz),         iso(wx+ww, by+bd, wz),
+                                iso(wx+ww, by+bd, wz+wh),   iso(wx, by+bd, wz+wh)];
+                    fillFace(wf, `rgba(255,220,110,${getWindowBrightness(bx, by, c, r)})`);
+                    
+                    // Side wall windows (slightly darker)
+                    const wy = by + mx + c*(ww + gx);
+                    const ws = [iso(bx+bw, wy, wz),         iso(bx+bw, wy+ww, wz),
+                                iso(bx+bw, wy+ww, wz+wh),   iso(bx+bw, wy, wz+wh)];
+                    fillFace(ws, `rgba(255,220,110,${getWindowBrightness(bx+100, by+100, c, r) * 0.7})`);
+                }
+            }
+        }
+        
+        // ------------------------------------------------------------------
+        //  Bench drawing
+        //  Oriented along horizontal (vertical=false) or vertical (vertical=true)
+        //  sidewalks. Benches are placed on the grass strip right next to the
+        //  sidewalk edge so pedestrians can easily reach them.
+        // ------------------------------------------------------------------
+        function drawBench(bx, by, vertical) {
+            const bw = vertical ? 3 : 8;
+            const bd = vertical ? 8 : 3;
+            const bh = 3;
+            fillFace([iso(bx-bw/2, by-bd/2, bh), iso(bx+bw/2, by-bd/2, bh),
+                      iso(bx+bw/2, by+bd/2, bh), iso(bx-bw/2, by+bd/2, bh)], '#8B6914');
+            const lh = 3, lw = 1.5;
+            fillFace([iso(bx-bw/2+1, by-bd/2+1, 0), iso(bx-bw/2+1+lw, by-bd/2+1, 0),
+                      iso(bx-bw/2+1+lw, by-bd/2+1, lh), iso(bx-bw/2+1, by-bd/2+1, lh)], '#5c3a1e');
+            fillFace([iso(bx+bw/2-1-lw, by+bd/2-1-lw, 0), iso(bx+bw/2-1, by+bd/2-1-lw, 0),
+                      iso(bx+bw/2-1, by+bd/2-1-lw, lh), iso(bx+bw/2-1-lw, by+bd/2-1-lw, lh)], '#4a2e15');
+        }
+        
+        // ------------------------------------------------------------------
+        //  Tree drawing
+        //  Trunk is a small 3D pillar, crown is a larger isometric cube
+        //  with three shades of green for the visible faces.
+        // ------------------------------------------------------------------
+        function drawTree(tx, ty) {
+            const th = 10, tw = 2;
+            const b1 = iso(tx-tw, ty-tw, 0),  b2 = iso(tx+tw, ty-tw, 0);
+            const b3 = iso(tx+tw, ty+tw, 0),  b4 = iso(tx-tw, ty+tw, 0);
+            const t1 = iso(tx-tw, ty-tw, th), t2 = iso(tx+tw, ty-tw, th);
+            const t3 = iso(tx+tw, ty+tw, th), t4 = iso(tx-tw, ty+tw, th);
+            fillFace([b4, b3, t3, t4], '#5c3a1e');  // trunk front
+            fillFace([b3, b2, t2, t3], '#4a2e15');  // trunk side
+            
+            const cw = 10, cd = 10, ch = 8;
+            fillFace([iso(tx+cw/2, ty-cd/2, th),     iso(tx+cw/2, ty+cd/2, th),
+                      iso(tx+cw/2, ty+cd/2, th+ch),  iso(tx+cw/2, ty-cd/2, th+ch)], '#1b4d35');
+            fillFace([iso(tx-cw/2, ty+cd/2, th),     iso(tx+cw/2, ty+cd/2, th),
+                      iso(tx+cw/2, ty+cd/2, th+ch),  iso(tx-cw/2, ty+cd/2, th+ch)], '#2d6a4f');
+            fillFace([iso(tx-cw/2, ty-cd/2, th+ch),  iso(tx+cw/2, ty-cd/2, th+ch),
+                      iso(tx+cw/2, ty+cd/2, th+ch),  iso(tx-cw/2, ty+cd/2, th+ch)], '#40916c');
+        }
+        
+        // ------------------------------------------------------------------
+        //  Car drawing
+        //  Oriented along horizontal or vertical road. Includes windows
+        //  as lighter polygons on the front face.
+        // ------------------------------------------------------------------
+        function drawCar(cx, cy, color, vertical) {
+            const cw = vertical ? 7 : 14;
+            const cd = vertical ? 14 : 7;
+            const ch = 5;
+            drawBuilding(cx-cw/2, cy-cd/2, cw, cd, ch, color, darken(color, 0.6), lighten(color, 1.2));
+            const winH = 1.5;
+            if (vertical) {
+                const wf = [
+                    iso(cx-cw/2+1.5, cy+cd/2, ch-winH), iso(cx+cw/2-1.5, cy+cd/2, ch-winH),
+                    iso(cx+cw/2-1.5, cy+cd/2, ch),       iso(cx-cw/2+1.5, cy+cd/2, ch)
+                ];
+                fillFace(wf, 'rgba(180,220,240,0.8)');
+            } else {
+                const wf = [
+                    iso(cx-cw/2+2, cy+cd/2, ch-winH),    iso(cx+cw/2-2, cy+cd/2, ch-winH),
+                    iso(cx+cw/2-2, cy+cd/2, ch),          iso(cx-cw/2+2, cy+cd/2, ch)
+                ];
+                fillFace(wf, 'rgba(180,220,240,0.8)');
+            }
+        }
+        
+        // ------------------------------------------------------------------
+        //  Person drawing
+        //  A small pixel character with configurable skin, hair, shirt,
+        //  and legs colors. Bobs up and down while walking.
+        // ------------------------------------------------------------------
+        function drawPerson(px, py, style) {
+            const bobY = Math.abs(Math.sin(time*0.08 + px*0.5)) * 1.5;
+            const p = iso(px, py, 0.5 + bobY);
+            
+            // Shadow
+            ctx.fillStyle = 'rgba(0,0,0,0.3)';
+            ctx.fillRect(iso(px, py, 0.2).x-1.5, iso(px, py, 0.2).y-0.5, 3, 1);
+            
+            // Legs
+            ctx.fillStyle = style.legs;
+            ctx.fillRect(p.x-1.5, p.y+1, 1.2, 2);
+            ctx.fillRect(p.x+0.3, p.y+1, 1.2, 2);
+            
+            // Body
+            ctx.fillStyle = style.shirt;
+            ctx.fillRect(p.x-1.5, p.y-1.5, 3, 3);
+            
+            // Head
+            ctx.fillStyle = style.skin;
+            ctx.fillRect(p.x-1.5, p.y-3.5, 3, 2.5);
+            
+            // Hair
+            ctx.fillStyle = style.hair;
+            ctx.fillRect(p.x-1.5, p.y-4.2, 3, 1);
+        }
+        
+        // ------------------------------------------------------------------
+        //  Street lamp drawing
+        //  A pole with a glowing light on top. Brightness depends on
+        //  dayCycle — lamps turn on before windows and turn off after.
+        // ------------------------------------------------------------------
+        function drawLamp(lx, ly) {
+            const pb = iso(lx, ly, 0), pt = iso(lx, ly, 12);
+            ctx.strokeStyle = '#777';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(pb.x, pb.y);
+            ctx.lineTo(pt.x, pt.y);
+            ctx.stroke();
+            
+            const lp = iso(lx, ly, 13.5);
+            let glow;
+            if (dayCycle < 0.45) glow = 0.8;        // night
+            else if (dayCycle > 0.55) glow = 0.08;   // day
+            else glow = 0.4;                          // dusk/dawn
+            ctx.fillStyle = `rgba(255,210,100,${glow})`;
+            ctx.fillRect(lp.x-3, lp.y-2, 6, 4);
+        }
+        
+        // ==================================================================
+        //  CITY DATA — 4 blocks around a crossroads
+        // ==================================================================
+        
+        const HW = 20;  // half road width
+        
+        // --------------------------------------------------------------
+        //  Buildings
+        //  Each block has 4 buildings with different colors and sizes.
+        //  Blocks are positioned to avoid overlapping roads and sidewalks.
+        // --------------------------------------------------------------
+        const buildings = [];
+        const addBlock = (block) => {
+            block.forEach(b => {
+                buildings.push({
+                    x: b.x, y: b.y, w: b.w, d: b.w, h: b.h,
+                    fc: b.fc, sc: b.sc, rc: b.rc,
+                    wc: Math.floor(b.w/10), wr: Math.floor(b.h/8)
+                });
+            });
+        };
+        
+        // Block NW — north-west, farthest from viewer
+        addBlock([
+            {x:-160,y:-165,w:50,h:55,fc:'#5c6a85',sc:'#3a4356',rc:'#7a8ca3'},
+            {x:-100,y:-160,w:40,h:40,fc:'#c4a882',sc:'#a0896a',rc:'#d4b896'},
+            {x:-160,y:-105,w:45,h:50,fc:'#a55b5b',sc:'#853b3b',rc:'#c07070'},
+            {x:-90,y:-100,w:30,h:60,fc:'#6b7d96',sc:'#4a5c6e',rc:'#8899b3'},
+        ]);
+        
+        // Block NE — north-east
+        addBlock([
+            {x:40,y:-165,w:55,h:50,fc:'#7a7a7a',sc:'#5a5a5a',rc:'#999999'},
+            {x:110,y:-160,w:42,h:55,fc:'#5b7fa5',sc:'#3b5f85',rc:'#7ba0c5'},
+            {x:40,y:-105,w:48,h:42,fc:'#c4a882',sc:'#a0896a',rc:'#d4b896'},
+            {x:115,y:-105,w:40,h:48,fc:'#a55b5b',sc:'#853b3b',rc:'#c07070'},
+        ]);
+        
+        // Block SW — south-west
+        addBlock([
+            {x:-160,y:40,w:48,h:45,fc:'#5b8a5b',sc:'#3b6a3b',rc:'#7ab07a'},
+            {x:-100,y:45,w:42,h:50,fc:'#7a7a7a',sc:'#5a5a5a',rc:'#999999'},
+            {x:-160,y:100,w:50,h:40,fc:'#c4a882',sc:'#a0896a',rc:'#d4b896'},
+            {x:-90,y:110,w:38,h:55,fc:'#6b7d96',sc:'#4a5c6e',rc:'#8899b3'},
+        ]);
+        
+        // Block SE — south-east, closest to viewer
+        addBlock([
+            {x:25,y:25,w:52,h:70,fc:'#5c6a85',sc:'#3a4356',rc:'#7a8ca3'},
+            {x:110,y:45,w:40,h:58,fc:'#a55b5b',sc:'#853b3b',rc:'#c07070'},
+            {x:40,y:100,w:50,h:42,fc:'#7a7a7a',sc:'#5a5a5a',rc:'#999999'},
+            {x:115,y:110,w:44,h:48,fc:'#5b7fa5',sc:'#3b5f85',rc:'#7ba0c5'},
+        ]);
+        
+        // --------------------------------------------------------------
+        //  Building zone boundaries
+        //  Calculates the bounding box that contains all buildings plus a
+        //  small margin. This defines where the building zone ends and the
+        //  background grass begins. Used to position the wide green belts
+        //  that frame the city blocks on all four outer edges of the map,
+        //  preventing concrete from running off into infinity.
+        // --------------------------------------------------------------
+        function calculatePadBoundaries() {
+            // Find the overall extents of all buildings
+            let minX = Infinity, maxX = -Infinity;
+            let minY = Infinity, maxY = -Infinity;
+            
+            buildings.forEach(b => {
+                if (b.x < minX) minX = b.x;
+                if (b.x + b.w > maxX) maxX = b.x + b.w;
+                if (b.y < minY) minY = b.y;
+                if (b.y + b.d > maxY) maxY = b.y + b.d;
+            });
+            
+            // Add margin around the buildings for the concrete pad
+            const PAD_MARGIN = 6;
+            return {
+                minX: minX - PAD_MARGIN,
+                maxX: maxX + PAD_MARGIN,
+                minY: minY - PAD_MARGIN,
+                maxY: maxY + PAD_MARGIN
+            };
+        }
+        
+        // --------------------------------------------------------------
+        //  Trees — placed along grass strips between sidewalk and concrete pad.
+        //  Uses GRASS_CENTER to position trees in the middle of the grass.
+        // --------------------------------------------------------------
+        const GRASS_CENTER = HW + 4 + GRASS_WIDTH / 2; // center of the grass strip
+        const trees = [], usedT = new Set();
+        function addTree(tx, ty) {
+            const key = `${Math.round(tx)},${Math.round(ty)}`;
+            if (!usedT.has(key)) { usedT.add(key); trees.push({x:tx, y:ty, depth:tx+ty}); }
+        }
+        const TG = 28;  // tree spacing
+        for (let t = -180; t <= 180; t += TG) {
+            if (Math.abs(t) > HW + 10) {
+                addTree(t, -GRASS_CENTER);   // north grass strip
+                addTree(t, GRASS_CENTER);    // south grass strip
+                addTree(-GRASS_CENTER, t);   // west grass strip
+                addTree(GRASS_CENTER, t);    // east grass strip
+            }
+        }
+        
+        // --------------------------------------------------------------
+        //  Benches — placed on the inner edge of the grass strip, right
+        //  next to the sidewalk so pedestrians can easily sit down.
+        //  Positioned at GRASS_EDGE = HW + 4 + 2, which is the grass
+        //  pixel closest to the sidewalk.
+        // --------------------------------------------------------------
+        const GRASS_EDGE = HW + 4 + 2; // inner edge of grass strip, tight to sidewalk
+        const benches = [], usedB = new Set();
+        function addBench(bx, by, vert) {
+            const key = `${Math.round(bx)},${Math.round(by)}`;
+            if (!usedB.has(key)) { usedB.add(key); benches.push({x:bx, y:by, depth:bx+by, vertical:vert}); }
+        }
+        for (let b = -161; b <= 175; b += TG) {
+            if (Math.abs(b) > HW + 6) {
+                // Benches now sit at GRASS_EDGE — right against the sidewalk
+                addBench(b, -GRASS_EDGE, false);   // north
+                addBench(b, GRASS_EDGE, false);    // south
+                addBench(-GRASS_EDGE, b, true);    // west
+                addBench(GRASS_EDGE, b, true);     // east
+            }
+        }
+        
+        // --------------------------------------------------------------
+        //  Lamps — on the sidewalk edge, closer to the road
+        // --------------------------------------------------------------
+        const lamps = [], usedL = new Set();
+        function addLamp(lx, ly) {
+            const key = `${Math.round(lx)},${Math.round(ly)}`;
+            if (!usedL.has(key)) { usedL.add(key); lamps.push({x:lx, y:ly, depth:lx+ly}); }
+        }
+        const LG = 34;  // lamp spacing
+        for (let l = -175; l <= 175; l += LG) {
+            if (Math.abs(l) > HW + 4) {
+                addLamp(l, -HW+1);   // north sidewalk edge
+                addLamp(l, HW-1);    // south sidewalk edge
+                addLamp(-HW+1, l);   // west sidewalk edge
+                addLamp(HW-1, l);    // east sidewalk edge
+            }
+        }
+        
+        // --------------------------------------------------------------
+        //  Cars — moving along horizontal and vertical roads
+        // --------------------------------------------------------------
+        const cars = [
+            // Horizontal road — eastbound
+            { x: -190, y: HW-6,  speed: 0.6,  color: '#ef476f', vertical: false },
+            { x: -100, y: HW-14, speed: 0.45, color: '#06d6a0', vertical: false },
+            // Horizontal road — westbound
+            { x: 190,  y: -HW+6,  speed: -0.55, color: '#118ab2', vertical: false },
+            { x: 100,  y: -HW+14, speed: -0.4,  color: '#ffd166', vertical: false },
+            // Vertical road — southbound
+            { x: HW-6,  y: -190, speed: 0.55, color: '#e06060', vertical: true },
+            { x: HW-14, y: -100, speed: 0.4,  color: '#60a060', vertical: true },
+            // Vertical road — northbound
+            { x: -HW+6,  y: 190, speed: -0.6,  color: '#6060c0', vertical: true },
+            { x: -HW+14, y: 100, speed: -0.45, color: '#c0c040', vertical: true },
+        ];
+        
+        // --------------------------------------------------------------
+        //  People styles — 8 different outfit combinations
+        // --------------------------------------------------------------
+        const styles = [
+            { skin:'#f5e6d3', hair:'#e8c870', shirt:'#e06060', legs:'#4a4a4a' },
+            { skin:'#f0dcc0', hair:'#d48440', shirt:'#60a060', legs:'#3a3a3a' },
+            { skin:'#e8d0b0', hair:'#3a2a1a', shirt:'#6060c0', legs:'#3a3a3a' },
+            { skin:'#c0a080', hair:'#1a0a00', shirt:'#c0c040', legs:'#4a4a4a' },
+            { skin:'#f5e0d0', hair:'#d4a040', shirt:'#e0a0c0', legs:'#5a5a5a' },
+            { skin:'#e0c8b0', hair:'#2a1a0a', shirt:'#e08040', legs:'#3a3a3a' },
+            { skin:'#f0e0c8', hair:'#808080', shirt:'#80c0c0', legs:'#4a4a4a' },
+            { skin:'#d4b896', hair:'#0a0a0a', shirt:'#c0c0c0', legs:'#3a3a3a' },
+        ];
+        
+        // --------------------------------------------------------------
+        //  People — walking on all four sidewalks
+        // --------------------------------------------------------------
+        const people = [];
+        // Horizontal sidewalks (north and south)
+        for (let i = 0; i < 4; i++) {
+            people.push({ x: -170+i*100, y: -HW-2, speed: 0.15, style: styles[i%8], vertical: false });
+            people.push({ x: -170+i*100+50, y: -HW-2, speed: -0.13, style: styles[(i+1)%8], vertical: false });
+            people.push({ x: -170+i*100, y: HW+2, speed: -0.15, style: styles[(i+2)%8], vertical: false });
+            people.push({ x: -170+i*100+50, y: HW+2, speed: 0.13, style: styles[(i+3)%8], vertical: false });
+        }
+        // Vertical sidewalks (west and east)
+        for (let i = 0; i < 4; i++) {
+            people.push({ x: -HW-2, y: -170+i*100, speed: 0.15, style: styles[(i+4)%8], vertical: true });
+            people.push({ x: -HW-2, y: -170+i*100+50, speed: -0.13, style: styles[(i+5)%8], vertical: true });
+            people.push({ x: HW+2, y: -170+i*100, speed: -0.15, style: styles[(i+6)%8], vertical: true });
+            people.push({ x: HW+2, y: -170+i*100+50, speed: 0.13, style: styles[(i+7)%8], vertical: true });
+        }
+        people.forEach(p => { p.depth = p.x + p.y; });
+        
+        // ==================================================================
+        //  MAIN RENDER LOOP
+        //  Executes every frame (~60 fps). Clears canvas, updates positions,
+        //  sorts all objects by depth, and draws them back-to-front.
+        // ==================================================================
+        
+        function draw() {
+            time++;
+            dayCycle = (Math.sin(time * 0.0008) + 1) / 2;
+            ctx.clearRect(0, 0, W, H);
+            
+            // Sky gradient — transitions from night to day based on dayCycle
+            const skyTop = lerpColor('#0a0a1a', '#3a6fb5', dayCycle);
+            const skyBot = lerpColor('#1a1a3a', '#87CEEB', dayCycle);
+            const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+            skyGrad.addColorStop(0, skyTop);
+            skyGrad.addColorStop(1, skyBot);
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, W, H);
+            
+            // ------------------------------------------------------------------
+            //  Ground plane — concrete base layer for the entire map.
+            //  Buildings sit directly on this surface.
+            // ------------------------------------------------------------------
+            fillFace([iso(-200,-200,0), iso(200,-200,0), iso(200,200,0), iso(-200,200,0)], CONCRETE_COLOR);
+            
+            // ------------------------------------------------------------------
+            //  Background grass — wide green belts behind all four edges of the
+            //  map. These frame the city blocks so the concrete doesn't run off
+            //  into infinity. The grass fills everything beyond the building zone
+            //  on the outer sides of all four grass strips.
+            // ------------------------------------------------------------------
+            const padBounds = calculatePadBoundaries();
+            
+            // North background grass — beyond the north grass strip
+            fillFace([iso(-200, -200, 0.1), iso(200, -200, 0.1),
+                      iso(200, Math.min(-HW-4-GRASS_WIDTH, padBounds.minY), 0.1),
+                      iso(-200, Math.min(-HW-4-GRASS_WIDTH, padBounds.minY), 0.1)], GRASS_COLOR);
+            
+            // South background grass — beyond the south grass strip
+            fillFace([iso(-200, Math.max(HW+4+GRASS_WIDTH, padBounds.maxY), 0.1),
+                      iso(200, Math.max(HW+4+GRASS_WIDTH, padBounds.maxY), 0.1),
+                      iso(200, 200, 0.1), iso(-200, 200, 0.1)], GRASS_COLOR);
+            
+            // West background grass — beyond the west grass strip
+            fillFace([iso(-200, -200, 0.1), iso(Math.min(-HW-4-GRASS_WIDTH, padBounds.minX), -200, 0.1),
+                      iso(Math.min(-HW-4-GRASS_WIDTH, padBounds.minX), 200, 0.1),
+                      iso(-200, 200, 0.1)], GRASS_COLOR);
+            
+            // East background grass — beyond the east grass strip
+            fillFace([iso(Math.max(HW+4+GRASS_WIDTH, padBounds.maxX), -200, 0.1),
+                      iso(200, -200, 0.1), iso(200, 200, 0.1),
+                      iso(Math.max(HW+4+GRASS_WIDTH, padBounds.maxX), 200, 0.1)], GRASS_COLOR);
+            
+            // Grass strips — narrow green bands between sidewalk and building zone.
+            // These border all four sidewalks: trees and benches sit here.
+            // North grass strip
+            fillFace([iso(-200, -HW-4-GRASS_WIDTH, 0.15), iso(200, -HW-4-GRASS_WIDTH, 0.15),
+                      iso(200, -HW-4, 0.15), iso(-200, -HW-4, 0.15)], GRASS_COLOR);
+            // South grass strip
+            fillFace([iso(-200, HW+4, 0.15), iso(200, HW+4, 0.15),
+                      iso(200, HW+4+GRASS_WIDTH, 0.15), iso(-200, HW+4+GRASS_WIDTH, 0.15)], GRASS_COLOR);
+            // West grass strip
+            fillFace([iso(-HW-4-GRASS_WIDTH, -200, 0.15), iso(-HW-4, -200, 0.15),
+                      iso(-HW-4, 200, 0.15), iso(-HW-4-GRASS_WIDTH, 200, 0.15)], GRASS_COLOR);
+            // East grass strip
+            fillFace([iso(HW+4, -200, 0.15), iso(HW+4+GRASS_WIDTH, -200, 0.15),
+                      iso(HW+4+GRASS_WIDTH, 200, 0.15), iso(HW+4, 200, 0.15)], GRASS_COLOR);
+            
+            // Roads
+            fillFace([iso(-200,-HW,0.1), iso(200,-HW,0.1), iso(200,HW,0.1), iso(-200,HW,0.1)], '#555555');
+            fillFace([iso(-HW,-200,0.1), iso(HW,-200,0.1), iso(HW,200,0.1), iso(-HW,200,0.1)], '#555555');
+            
+            // Sidewalks
+            fillFace([iso(-200,-HW-4,0.2), iso(200,-HW-4,0.2), iso(200,-HW,0.2), iso(-200,-HW,0.2)], '#b0b0b0');
+            fillFace([iso(-200,HW,0.2), iso(200,HW,0.2), iso(200,HW+4,0.2), iso(-200,HW+4,0.2)], '#b0b0b0');
+            fillFace([iso(-HW-4,-200,0.2), iso(-HW,-200,0.2), iso(-HW,200,0.2), iso(-HW-4,200,0.2)], '#b0b0b0');
+            fillFace([iso(HW,-200,0.2), iso(HW+4,-200,0.2), iso(HW+4,200,0.2), iso(HW,200,0.2)], '#b0b0b0');
+            
+            // Road markings (dashed center lines)
+            ctx.strokeStyle = '#ffd700';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([10, 10]);
+            const mh1 = iso(-195, 0, 0.3), mh2 = iso(195, 0, 0.3);
+            ctx.beginPath(); ctx.moveTo(mh1.x, mh1.y); ctx.lineTo(mh2.x, mh2.y); ctx.stroke();
+            const mv1 = iso(0, -195, 0.3), mv2 = iso(0, 195, 0.3);
+            ctx.beginPath(); ctx.moveTo(mv1.x, mv1.y); ctx.lineTo(mv2.x, mv2.y); ctx.stroke();
+            ctx.setLineDash([]);
+            
+            // Update car positions — wrap around when leaving the map
+            cars.forEach(car => {
+                if (car.vertical) {
+                    car.y += car.speed;
+                    if (car.y > 195) car.y = -195;
+                    if (car.y < -195) car.y = 195;
+                } else {
+                    car.x += car.speed;
+                    if (car.x > 195) car.x = -195;
+                    if (car.x < -195) car.x = 195;
+                }
+            });
+            
+            // Update people positions — wrap around
+            people.forEach(p => {
+                if (p.vertical) {
+                    p.y += p.speed;
+                    if (p.y > 195) p.y = -195;
+                    if (p.y < -195) p.y = 195;
+                } else {
+                    p.x += p.speed;
+                    if (p.x > 195) p.x = -195;
+                    if (p.x < -195) p.x = 195;
+                }
+                p.depth = p.x + p.y;  // update depth for correct sorting
+            });
+            
+            // ---------------------------------------------------------------
+            //  Collect all objects, sort by depth (y+x), draw back-to-front
+            //  This ensures proper occlusion for the isometric perspective.
+            // ---------------------------------------------------------------
+            const all = [];
+            buildings.forEach(b => all.push({type:'building', depth:b.x+b.y+b.w, data:b}));
+            trees.forEach(t => all.push({type:'tree', depth:t.depth, data:t}));
+            benches.forEach(b => all.push({type:'bench', depth:b.depth, data:b}));
+            people.forEach(p => all.push({type:'person', depth:p.depth, data:p}));
+            lamps.forEach(l => all.push({type:'lamp', depth:l.depth, data:l}));
+            cars.forEach(c => all.push({type:'car', depth:c.x+c.y, data:c}));
+            all.sort((a, b) => a.depth - b.depth);
+            
+            all.forEach(obj => {
+                switch(obj.type) {
+                    case 'building':
+                        const b = obj.data;
+                        // Buildings sit directly on the concrete ground plane.
+                        // The entire map surface is one continuous concrete layer.
+                        drawBuilding(b.x, b.y, b.w, b.d, b.h, b.fc, b.sc, b.rc);
+                        drawWindows(b.x, b.y, b.w, b.d, b.h, b.wc, b.wr);
+                        break;
+                    case 'tree': drawTree(obj.data.x, obj.data.y); break;
+                    case 'bench': drawBench(obj.data.x, obj.data.y, obj.data.vertical); break;
+                    case 'person': drawPerson(obj.data.x, obj.data.y, obj.data.style); break;
+                    case 'lamp': drawLamp(obj.data.x, obj.data.y); break;
+                    case 'car': drawCar(obj.data.x, obj.data.y, obj.data.color, obj.data.vertical); break;
+                }
+            });
+            
+            // Night overlay — semi-transparent dark layer based on time of day
+            const nightAlpha = (1 - dayCycle) * 0.4;
+            ctx.fillStyle = `rgba(5,5,25,${nightAlpha})`;
+            ctx.fillRect(0, 0, W, H);
+            
+            requestAnimationFrame(draw);
+        }
+        
+        draw();
+        
+        // ------------------------------------------------------------------
+        //  Responsive scaling — scales canvas to fit the browser window
+        // ------------------------------------------------------------------
+        function resize() {
+            const scale = Math.min((window.innerWidth-40)/W, (window.innerHeight-40)/H, 1);
+            canvas.style.transform = `scale(${scale})`;
+            canvas.style.transformOrigin = 'center center';
+        }
+        window.addEventListener('resize', resize);
+        resize();
+        
+    })();
+    </script>
+</body>
+</html>
